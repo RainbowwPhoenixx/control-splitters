@@ -44,20 +44,31 @@ init
 			break;
 	}
 
-	// TODO: create a sig for this
-	var questSites = new Dictionary<string, IntPtr> {
-		{ "questAdd",	   module.BaseAddress + 0x21E16C8 },
-		{ "questRemoved", module.BaseAddress + 0x21E1754 }
-	};
 	var caves = (Dictionary<string, IntPtr>)vars.questCaves;
 	var originals = (Dictionary<IntPtr, byte[]>)vars.originalHookCode;
+	var scanner = new SignatureScanner(game, module.BaseAddress, module.ModuleMemorySize);
+	var targets = (Dictionary<string, SigScanTarget>)vars.hookTargets;
+	var hookSites = new Dictionary<string, IntPtr>();
+	foreach (var target in targets) {
+		// If init is retried, an installed hook has already replaced its signature.
+		if (caves.ContainsKey(target.Key) ||
+			(target.Key == "cutsceneSite" && (IntPtr)vars.cutsceneCave != IntPtr.Zero))
+			continue;
+
+		var matches = scanner.ScanAll(target.Value).Take(2).ToArray();
+		if (matches.Length != 1)
+			throw new InvalidOperationException("Expected one " + target.Key + " signature match; found " +
+				(matches.Length == 0 ? "none" : "multiple") + " in " + module.ModuleName + " " + versionInfo.FileVersion + ".");
+
+		hookSites.Add(target.Key, matches[0]);
+	}
 
 	game.Suspend();
 	try {
 		// for quests
-		foreach (var quest in questSites) {
-			if (caves.ContainsKey(quest.Key)) continue; // init may retry after installing the first hook
-			var site = quest.Value;
+		foreach (var quest in new[] { "questAdd", "questRemoved" }) {
+			IntPtr site;
+			if (!hookSites.TryGetValue(quest, out site)) continue;
 			var original = game.ReadBytes(site, 12); // lea rdx,[rbp+disp8]; vzeroupper; call rel32
 			var resumeAt = site + original.Length;
 			var callTarget = resumeAt + BitConverter.ToInt32(original, 8);
@@ -79,44 +90,48 @@ init
 			if (!game.WriteBytes(cave, bytecode.ToArray()) || !game.WriteBytes(site, entry)) {
 				if (game.WriteBytes(site, original))
 					game.FreeMemory(cave);
-				throw new InvalidOperationException("Could not install the " + quest.Key + " hook.");
+				throw new InvalidOperationException("Could not install the " + quest + " hook.");
 			}
 
 			originals.Add(site, original);
-			caves.Add(quest.Key, cave);
+			caves.Add(quest, cave);
 		}
 
-		// to know whether we are in a cutscene or not
-		var cutsceneSite = module.BaseAddress + 0x184A7F8; // TODO: create a sig for this
-		var originalCutsceneCode = game.ReadBytes(cutsceneSite, 14);
-		var cutsceneResumeAt = cutsceneSite + originalCutsceneCode.Length; // +184A806: original je
-
-		var cutsceneCode = new List<byte>(new byte[8]); // saved R14 at the cave base
-		var cutsceneCodeOffset = cutsceneCode.Count;
-		cutsceneCode.AddRange(originalCutsceneCode); // vmovsd; mov rcx,[rax+10]; cmp
-		cutsceneCode.AddRange(new byte[] {
-			0x74, 0x07,								 // je over the store
-			0x4C, 0x89, 0x35, 0xE1, 0xFF, 0xFF, 0xFF // mov [rip-31],r14 -> cave base
-		});
-
 		var absoluteJump = new byte[] { 0xFF, 0x25, 0, 0, 0, 0 }; // jmp qword ptr [rip]
-		cutsceneCode.AddRange(absoluteJump);
-		cutsceneCode.AddRange(BitConverter.GetBytes(cutsceneResumeAt.ToInt64()));
+		IntPtr cutsceneSite;
+		if (hookSites.TryGetValue("cutsceneSite", out cutsceneSite)) {
+			var originalCutsceneCode = game.ReadBytes(cutsceneSite, 14);
+			var cutsceneResumeAt = cutsceneSite + originalCutsceneCode.Length; // original je
 
-		var cutsceneCave = game.AllocateMemory(cutsceneCode.Count);
-		var cutsceneEntry = cutsceneCave + cutsceneCodeOffset;
-		var entryJump = new List<byte>(absoluteJump);
-		entryJump.AddRange(BitConverter.GetBytes(cutsceneEntry.ToInt64()));
-		game.WriteBytes(cutsceneCave, cutsceneCode.ToArray());
-		game.WriteBytes(cutsceneSite, entryJump.ToArray());
+			var cutsceneCode = new List<byte>(new byte[8]); // saved R14 at the cave base
+			var cutsceneCodeOffset = cutsceneCode.Count;
+			cutsceneCode.AddRange(originalCutsceneCode); // vmovsd; mov rcx,[rax+10]; cmp
+			cutsceneCode.AddRange(new byte[] {
+				0x74, 0x07,                              // je over the store
+				0x4C, 0x89, 0x35, 0xE1, 0xFF, 0xFF, 0xFF // mov [rip-31],r14 -> cave base
+			});
+			cutsceneCode.AddRange(absoluteJump);
+			cutsceneCode.AddRange(BitConverter.GetBytes(cutsceneResumeAt.ToInt64()));
 
-		originals.Add(cutsceneSite, originalCutsceneCode);
-		vars.cutsceneCave = cutsceneCave;
-		vars.inCutscene = new MemoryWatcher<bool>(new DeepPointer(cutsceneCave, 0x01)) {
+			var cutsceneCave = game.AllocateMemory(cutsceneCode.Count);
+			var cutsceneEntry = cutsceneCave + cutsceneCodeOffset;
+			var entryJump = new List<byte>(absoluteJump);
+			entryJump.AddRange(BitConverter.GetBytes(cutsceneEntry.ToInt64()));
+			if (!game.WriteBytes(cutsceneCave, cutsceneCode.ToArray()) || !game.WriteBytes(cutsceneSite, entryJump.ToArray())) {
+				if (game.WriteBytes(cutsceneSite, originalCutsceneCode))
+					game.FreeMemory(cutsceneCave);
+				throw new InvalidOperationException("Could not install the cutscene hook.");
+			}
+
+			originals.Add(cutsceneSite, originalCutsceneCode);
+			vars.cutsceneCave = cutsceneCave;
+		}
+
+		vars.inCutscene = new MemoryWatcher<bool>(new DeepPointer((IntPtr)vars.cutsceneCave, 0x01)) {
 			FailAction = MemoryWatcher.ReadFailAction.SetZeroOrNull
 		};
 
-		var timelineSite = module.BaseAddress + 0x1A1BA98; // EDX still holds the slot index here
+		var timelineSite = hookSites["timelineSite"]; // EDX still holds the slot index here
 		var timelineOriginal = game.ReadBytes(timelineSite, 14); // mov r8d,1; mov rcx,rsi; call rel32
 		var timelineResume = timelineSite + timelineOriginal.Length;
 		var timelineCallTarget = timelineResume + BitConverter.ToInt32(timelineOriginal, 10);
@@ -134,8 +149,11 @@ init
 		var timelineCave = game.AllocateMemory(timelineCode.Count);
 		var timelineEntry = new List<byte>(absoluteJump);
 		timelineEntry.AddRange(BitConverter.GetBytes((timelineCave + timelineCodeOffset).ToInt64()));
-		game.WriteBytes(timelineCave, timelineCode.ToArray());
-		game.WriteBytes(timelineSite, timelineEntry.ToArray());
+		if (!game.WriteBytes(timelineCave, timelineCode.ToArray()) || !game.WriteBytes(timelineSite, timelineEntry.ToArray())) {
+			if (game.WriteBytes(timelineSite, timelineOriginal))
+				game.FreeMemory(timelineCave);
+			throw new InvalidOperationException("Could not install the timeline hook.");
+		}
 		originals.Add(timelineSite, timelineOriginal);
 		vars.timelineCave = timelineCave;
 	} finally {
@@ -145,6 +163,12 @@ init
 
 startup
 {
+	vars.hookTargets = new Dictionary<string, SigScanTarget> {
+		{ "questAdd", new SigScanTarget(0, "48 8D 55 ?? C5 F8 77 E8 ?? ?? ?? ?? 41 B8 79 BD D4 D0 49 8B 54 F7 10") },
+		{ "questRemoved", new SigScanTarget(0, "48 8D 55 ?? C5 F8 77 E8 ?? ?? ?? ?? 48 8B 4D ?? 48 83 C1 40 4C 8D 44 24 ?? 48 8D 55 ?? E8 ?? ?? ?? ??") },
+		{ "cutsceneSite", new SigScanTarget(0, "C5 FB 11 44 24 ?? 48 8B 48 10 44 38 69 60 74 ?? 41 C6 46 01 01 44 38 69 61") },
+		{ "timelineSite", new SigScanTarget(0, "41 B8 01 00 00 00 48 8B CE E8 ?? ?? ?? ?? 4C 8D 05 ?? ?? ?? ?? BA 02 00 00 00 48 8B CE 48 8B D8 E8 ?? ?? ?? ?? 8B 13") }
+	};
 	vars.questCaves = new Dictionary<string, IntPtr>();
 	vars.originalHookCode = new Dictionary<IntPtr, byte[]>();
 	vars.cutsceneCave = IntPtr.Zero;
@@ -152,7 +176,7 @@ startup
 	vars.timelineEdx = 0u;
 	vars.timelineRsi = IntPtr.Zero;
 	vars.globalID = null;
-	vars.printedCutsceneID = 0;
+	vars.printedCutsceneID = 0UL;
 }
 
 update
