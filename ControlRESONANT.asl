@@ -222,13 +222,15 @@ update
 	}
 	vars.globalID = globalID; //only update this if globalID isn't null?
 
+	vars.questRemoved = false;
 	foreach (var quest in (Dictionary<string, IntPtr>)vars.questCaves) {
 		var savedRdi = game.ReadPointer(quest.Value);
 		if (savedRdi == IntPtr.Zero) continue;
 
 		var questName = game.ReadString(savedRdi + 0x10, ReadStringType.UTF8, 256);
 		print(quest.Key + ": " + questName);
-		game.WriteValue<long>(quest.Value, 0L);
+		if (game.WriteValue<long>(quest.Value, 0L) && quest.Key == "questRemoved")
+			vars.questRemoved = true;
 	}
 
 	if (current.state != old.state) {
@@ -248,7 +250,7 @@ split
 			return (old.state != 0 && old.state != 1); //split on credits to end for now
 		}
 	}
-	return false;
+	return vars.questRemoved;
 }
 
 isLoading
