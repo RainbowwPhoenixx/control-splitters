@@ -112,6 +112,9 @@ init
 
 		originals.Add(cutsceneSite, originalCutsceneCode);
 		vars.cutsceneCave = cutsceneCave;
+		vars.inCutscene = new MemoryWatcher<bool>(new DeepPointer(cutsceneCave, 0x01)) {
+			FailAction = MemoryWatcher.ReadFailAction.SetZeroOrNull
+		};
 
 		var timelineSite = module.BaseAddress + 0x1A1BA98; // EDX still holds the slot index here
 		var timelineOriginal = game.ReadBytes(timelineSite, 14); // mov r8d,1; mov rcx,rsi; call rel32
@@ -145,13 +148,11 @@ startup
 	vars.questCaves = new Dictionary<string, IntPtr>();
 	vars.originalHookCode = new Dictionary<IntPtr, byte[]>();
 	vars.cutsceneCave = IntPtr.Zero;
-	vars.cutsceneBase = IntPtr.Zero;
-	vars.inCutscene = false;
 	vars.timelineCave = IntPtr.Zero;
 	vars.timelineEdx = 0u;
 	vars.timelineRsi = IntPtr.Zero;
 	vars.globalID = null;
-	vars.cutsceneIDPrinted = false;
+	vars.printedCutsceneID = 0;
 }
 
 update
@@ -160,13 +161,10 @@ update
 	vars.timelineEdx = game.ReadValue<uint>(timelineCave);
 	vars.timelineRsi = game.ReadPointer(timelineCave + 8);
 
-	var cutsceneBase = game.ReadPointer((IntPtr)vars.cutsceneCave);
-	vars.cutsceneBase = cutsceneBase;
-	bool wasInCutscene = vars.inCutscene;
-	vars.inCutscene = game.ReadValue<byte>(cutsceneBase + 0x01) == 1;
+	vars.inCutscene.Update(game);
 
 	ulong? globalID = null;
-	if (vars.inCutscene) 
+	if (vars.inCutscene.Current)
 	{
 		var rsi = (IntPtr)vars.timelineRsi;
 		if (rsi != IntPtr.Zero) 
@@ -212,19 +210,17 @@ update
 			}
 		}
 
-		if (globalID.HasValue && !vars.cutsceneIDPrinted) {
+		if (globalID.HasValue) {
 			print("cutscene: " + globalID.Value + " is playing");
 			vars.printedCutsceneID = globalID.Value;
-			vars.cutsceneIDPrinted = true;
 		}
-	} else if (wasInCutscene) {
-		if (vars.cutsceneIDPrinted)
+	} else if (vars.inCutscene.Old) {
+		if (vars.printedCutsceneID != 0)
 			print("cutscene: " + vars.printedCutsceneID + " finished playing");
 		else
-			print("cutscene finished playing");
-		vars.cutsceneIDPrinted = false;
+			print("cutscene finished playing (??)");
 	}
-	vars.globalID = globalID;
+	vars.globalID = globalID; //only update this if globalID isn't null?
 
 	foreach (var quest in (Dictionary<string, IntPtr>)vars.questCaves) {
 		var savedRdi = game.ReadPointer(quest.Value);
@@ -242,7 +238,7 @@ update
 
 start
 {
-	return (current.state == 3 && old.state == 2);
+	return (!vars.inCutscene.Current && vars.inCutscene.Old && vars.printedCutsceneID == 2961384281551208604);
 }
 
 split
@@ -277,13 +273,11 @@ exit
 	vars.questCaves.Clear();
 	vars.originalHookCode.Clear();
 	vars.cutsceneCave = IntPtr.Zero;
-	vars.cutsceneBase = IntPtr.Zero;
-	vars.inCutscene = false;
+	vars.inCutscene = null;
 	vars.timelineCave = IntPtr.Zero;
 	vars.timelineEdx = 0u;
 	vars.timelineRsi = IntPtr.Zero;
 	vars.globalID = null;
-	vars.cutsceneIDPrinted = false;
 	timer.IsGameTimePaused = true;
 }
 
@@ -307,8 +301,7 @@ shutdown
 		caves.Clear();
 		game.FreeMemory((IntPtr)vars.cutsceneCave);
 		vars.cutsceneCave = IntPtr.Zero;
-		vars.cutsceneBase = IntPtr.Zero;
-		vars.inCutscene = false;
+		vars.inCutscene = null;
 		game.FreeMemory((IntPtr)vars.timelineCave);
 		vars.timelineCave = IntPtr.Zero;
 		vars.timelineEdx = 0u;
