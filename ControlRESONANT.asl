@@ -246,15 +246,21 @@ update
 	}
 	vars.globalID = globalID; //only update this if globalID isn't null?
 
-	vars.questRemoved = false;
+	vars.questCompleted = false;
 	foreach (var quest in (Dictionary<string, IntPtr>)vars.questCaves) {
 		var savedRdi = game.ReadPointer(quest.Value);
 		if (savedRdi == IntPtr.Zero) continue;
 
 		var questName = game.ReadString(savedRdi + 0x10, ReadStringType.UTF8, 256);
 		print(quest.Key + ": " + questName);
-		if (game.WriteValue<long>(quest.Value, 0L) && quest.Key == "questRemoved")
-			vars.questRemoved = true;
+		if (game.WriteValue<long>(quest.Value, 0L) && quest.Key == "questRemoved") {
+			if (!string.IsNullOrEmpty(questName) && !questName.Any(char.IsControl) //valid string
+				&& questName != "DQ_S3P1D_ARISH_DEBRIEF_TITLE" //NOTES: Jesse Sightings
+				&& questName != "DQ_S3P6_COLLAPSE_MIDPOINT_TITLE") //Arish's Briefing
+			{
+				vars.questCompleted = true;
+			}
+		}
 	}
 
 	if (current.state != old.state) {
@@ -274,7 +280,7 @@ split
 			return (old.state != 0 && old.state != 1); //split on credits to end for now
 		}
 	}
-	return vars.questRemoved;
+	return vars.questCompleted;
 }
 
 isLoading
