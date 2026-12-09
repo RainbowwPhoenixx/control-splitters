@@ -235,12 +235,12 @@ update
 		}
 
 		if (globalID.HasValue) {
-			print("cutscene: " + globalID.Value + " is playing");
+			print("cutscene: 0x" + globalID.Value.ToString("X") + " is playing");
 			vars.printedCutsceneID = globalID.Value;
 		}
 	} else if (vars.inCutscene.Old) {
 		if (vars.printedCutsceneID != 0)
-			print("cutscene: " + vars.printedCutsceneID + " finished playing");
+			print("cutscene: 0x" + vars.printedCutsceneID.ToString("X") + " finished playing");
 		else
 			print("cutscene finished playing (??)");
 	}
@@ -264,7 +264,7 @@ update
 
 start
 {
-	return (!vars.inCutscene.Current && vars.inCutscene.Old && vars.printedCutsceneID == 2961384281551208604);
+	return (!vars.inCutscene.Current && vars.inCutscene.Old && vars.printedCutsceneID == 0x2918F3506149009C);
 }
 
 split
