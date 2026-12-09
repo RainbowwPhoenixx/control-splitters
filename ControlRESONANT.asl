@@ -55,13 +55,11 @@ init
 			(target.Key == "cutsceneSite" && (IntPtr)vars.cutsceneCave != IntPtr.Zero))
 			continue;
 
-		var matches = scanner.ScanAll(target.Value).Take(2).ToArray();
-		if (matches.Length != 1)
-			throw new InvalidOperationException("Expected one " + target.Key + " signature match; found " +
-				(matches.Length == 0 ? "none" : "multiple") + " in " + module.ModuleName + " " + versionInfo.FileVersion + ".");
-
-		hookSites.Add(target.Key, matches[0]);
+		hookSites.Add(target.Key, scanner.Scan(target.Value));
 	}
+
+	var timelineSite = scanner.Scan(new SigScanTarget(0, "40 53 56 48 83 EC 78 48 8B F1 48 8B D1 48 8D 8C 24 98 00 00 00 41 B8 01 00 00 00 E8 ?? ?? ?? ?? 48 8B 94 24 98 00 00 00 41 B8 01 00 00 00 48 8B CE E8 ?? ?? ?? ?? 4C 8D 05 ?? ?? ?? ?? BA 02 00 00 00 48 8B CE 48 8B D8 E8 ?? ?? ?? ?? 8B 13"));
+	var findGlobalID = scanner.Scan(new SigScanTarget(0, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B 19 8B CA 48 8B 83 ?? ?? ?? ?? ?? 48 8B 83 30 85 05 00 48 8B 14 C8 ?? B8 FF FF 00 00 66 3B D0 74 ?? 48 8B F2 48 C1 EE 20 0F B7 CA 0F B7 FA 48 81 C1 22 0C 00 00 48 C1 E1 05 8B 54 19 24 41 B8 C9 2D 37 58"));
 
 	game.Suspend();
 	try {
@@ -87,12 +85,8 @@ init
 			var entry = new byte[] { 0x48, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE2 }; // mov rdx,caveEntry; jmp rdx
 			BitConverter.GetBytes(caveEntry.ToInt64()).CopyTo(entry, 2);
 
-			if (!game.WriteBytes(cave, bytecode.ToArray()) || !game.WriteBytes(site, entry)) {
-				if (game.WriteBytes(site, original))
-					game.FreeMemory(cave);
-				throw new InvalidOperationException("Could not install the " + quest + " hook.");
-			}
-
+			game.WriteBytes(cave, bytecode.ToArray());
+			game.WriteBytes(site, entry);
 			originals.Add(site, original);
 			caves.Add(quest, cave);
 		}
@@ -117,12 +111,8 @@ init
 			var cutsceneEntry = cutsceneCave + cutsceneCodeOffset;
 			var entryJump = new List<byte>(absoluteJump);
 			entryJump.AddRange(BitConverter.GetBytes(cutsceneEntry.ToInt64()));
-			if (!game.WriteBytes(cutsceneCave, cutsceneCode.ToArray()) || !game.WriteBytes(cutsceneSite, entryJump.ToArray())) {
-				if (game.WriteBytes(cutsceneSite, originalCutsceneCode))
-					game.FreeMemory(cutsceneCave);
-				throw new InvalidOperationException("Could not install the cutscene hook.");
-			}
-
+			game.WriteBytes(cutsceneCave, cutsceneCode.ToArray());
+			game.WriteBytes(cutsceneSite, entryJump.ToArray());
 			originals.Add(cutsceneSite, originalCutsceneCode);
 			vars.cutsceneCave = cutsceneCave;
 		}
@@ -131,29 +121,48 @@ init
 			FailAction = MemoryWatcher.ReadFailAction.SetZeroOrNull
 		};
 
-		var timelineSite = hookSites["timelineSite"]; // EDX still holds the slot index here
-		var timelineOriginal = game.ReadBytes(timelineSite, 14); // mov r8d,1; mov rcx,rsi; call rel32
+		var timelineOriginal = game.ReadBytes(timelineSite, 32); // prologue through the final call rel32
 		var timelineResume = timelineSite + timelineOriginal.Length;
-		var timelineCallTarget = timelineResume + BitConverter.ToInt32(timelineOriginal, 10);
+		var checkLiveEntity = timelineResume + BitConverter.ToInt32(timelineOriginal, timelineOriginal.Length - sizeof(int));
 
-		var timelineCode = new List<byte>(new byte[16]); // EDX at +0, RSI at +8
+		var timelineCode = new List<byte>(new byte[8]); // latest GlobalID, or zero
 		var timelineCodeOffset = timelineCode.Count;
-		timelineCode.AddRange(new byte[] { 0x89, 0x15, 0xEA, 0xFF, 0xFF, 0xFF });		// mov [rip-22],edx
-		timelineCode.AddRange(new byte[] { 0x48, 0x89, 0x35, 0xEB, 0xFF, 0xFF, 0xFF }); // mov [rip-21],rsi
-		timelineCode.AddRange(timelineOriginal.Take(9));
-		timelineCode.AddRange(new byte[] { 0xFF, 0x15, 6, 0, 0, 0 }); // replay original call
-		timelineCode.AddRange(new byte[] { 0xFF, 0x25, 8, 0, 0, 0 }); // jump back after call
-		timelineCode.AddRange(BitConverter.GetBytes(timelineCallTarget.ToInt64()));
+		timelineCode.AddRange(timelineOriginal.Take(timelineOriginal.Length - 5)); // replay setup before the call
+		timelineCode.AddRange(new byte[] { 0x48, 0xB8 }); // mov rax, CheckLiveEntity
+		timelineCode.AddRange(BitConverter.GetBytes(checkLiveEntity.ToInt64()));
+		timelineCode.AddRange(new byte[] { 0xFF, 0xD0 }); // call rax; original handle output is at [rsp+0x98]
+
+		timelineCode.AddRange(new byte[] {
+			0x31, 0xC0,                               // xor eax,eax; zero result if no live location
+			0x48, 0x8B, 0x4E, 0x78,                   // mov rcx,[rsi+0x78]; pointer to world
+			0x48, 0x85, 0xC9,                         // test rcx,rcx
+			0x74, 0x2D,                               // je save result
+			0x4C, 0x8B, 0x01,                         // mov r8,[rcx]; world
+			0x4D, 0x8B, 0x80, 0x30, 0x85, 0x05, 0x00, // mov r8,[r8+0x58530]; locations
+			0x8B, 0x94, 0x24, 0x98, 0x00, 0x00, 0x00, // mov edx,[rsp+0x98]; slot from handle
+			0x66, 0x41, 0x83, 0x3C, 0xD0, 0xFF,       // cmp word ptr [r8+rdx*8],0xFFFF
+			0x74, 0x14,                               // je save result
+			0x48, 0xB8                                // mov rax, FindGlobalID
+		});
+		timelineCode.AddRange(BitConverter.GetBytes(findGlobalID.ToInt64()));
+		timelineCode.AddRange(new byte[] {
+			0xFF, 0xD0,             // call rax; FindGlobalID(&world, slot)
+			0x48, 0x85, 0xC0,       // test rax,rax
+			0x74, 0x03,             // je save result
+			0x48, 0x8B, 0x00        // mov rax,[rax]; GlobalID
+		});
+		int globalIDDisplacement = -(timelineCode.Count + 7);
+		timelineCode.AddRange(new byte[] { 0x48, 0x89, 0x05 }); // mov [rip+disp32],rax; save at cave base
+		timelineCode.AddRange(BitConverter.GetBytes(globalIDDisplacement));
+		timelineCode.AddRange(absoluteJump);
 		timelineCode.AddRange(BitConverter.GetBytes(timelineResume.ToInt64()));
 
 		var timelineCave = game.AllocateMemory(timelineCode.Count);
 		var timelineEntry = new List<byte>(absoluteJump);
 		timelineEntry.AddRange(BitConverter.GetBytes((timelineCave + timelineCodeOffset).ToInt64()));
-		if (!game.WriteBytes(timelineCave, timelineCode.ToArray()) || !game.WriteBytes(timelineSite, timelineEntry.ToArray())) {
-			if (game.WriteBytes(timelineSite, timelineOriginal))
-				game.FreeMemory(timelineCave);
-			throw new InvalidOperationException("Could not install the timeline hook.");
-		}
+		timelineEntry.AddRange(Enumerable.Repeat((byte)0x90, timelineOriginal.Length - timelineEntry.Count));
+		game.WriteBytes(timelineCave, timelineCode.ToArray());
+		game.WriteBytes(timelineSite, timelineEntry.ToArray());
 		originals.Add(timelineSite, timelineOriginal);
 		vars.timelineCave = timelineCave;
 	} finally {
@@ -166,77 +175,30 @@ startup
 	vars.hookTargets = new Dictionary<string, SigScanTarget> {
 		{ "questAdd", new SigScanTarget(0, "48 8D 55 ?? C5 F8 77 E8 ?? ?? ?? ?? 41 B8 79 BD D4 D0 49 8B 54 F7 10") },
 		{ "questRemoved", new SigScanTarget(0, "48 8D 55 ?? C5 F8 77 E8 ?? ?? ?? ?? 48 8B 4D ?? 48 83 C1 40 4C 8D 44 24 ?? 48 8D 55 ?? E8 ?? ?? ?? ??") },
-		{ "cutsceneSite", new SigScanTarget(0, "C5 FB 11 44 24 ?? 48 8B 48 10 44 38 69 60 74 ?? 41 C6 46 01 01 44 38 69 61") },
-		{ "timelineSite", new SigScanTarget(0, "41 B8 01 00 00 00 48 8B CE E8 ?? ?? ?? ?? 4C 8D 05 ?? ?? ?? ?? BA 02 00 00 00 48 8B CE 48 8B D8 E8 ?? ?? ?? ?? 8B 13") }
+		{ "cutsceneSite", new SigScanTarget(0, "C5 FB 11 44 24 ?? 48 8B 48 10 44 38 69 60 74 ?? 41 C6 46 01 01 44 38 69 61") }
 	};
 	vars.questCaves = new Dictionary<string, IntPtr>();
 	vars.originalHookCode = new Dictionary<IntPtr, byte[]>();
 	vars.cutsceneCave = IntPtr.Zero;
 	vars.timelineCave = IntPtr.Zero;
-	vars.timelineEdx = 0u;
-	vars.timelineRsi = IntPtr.Zero;
 	vars.globalID = null;
 	vars.printedCutsceneID = 0UL;
 }
 
 update
 {
-	var timelineCave = (IntPtr)vars.timelineCave;
-	vars.timelineEdx = game.ReadValue<uint>(timelineCave);
-	vars.timelineRsi = game.ReadPointer(timelineCave + 8);
-
 	vars.inCutscene.Update(game);
 
 	ulong? globalID = null;
 	if (vars.inCutscene.Current)
 	{
-		var rsi = (IntPtr)vars.timelineRsi;
-		if (rsi != IntPtr.Zero) 
-		{
-			var context = game.ReadPointer(rsi + 0x78);
-			var world = game.ReadPointer(context);
-			var locations = game.ReadPointer(world + 0x58530);
-			uint slotIndex = vars.timelineEdx;
-			var locationAddress = new IntPtr(locations.ToInt64() + 8L * slotIndex);
-
-			ulong location;
-			if (game.ReadValue<ulong>(locationAddress, out location)) 
-			{
-				int group = (ushort)location;
-				long row = (long)(location >> 32);
-				if (group != 0xFFFF) 
-				{
-					var descriptor = world + 0x20 * (group + 0xC22);
-					var keys = game.ReadPointer(descriptor + 0x10);
-					uint count = game.ReadValue<uint>(descriptor + 0x24);
-					for (long i = 0; i < count; i++) 
-					{
-						var keyAddress = new IntPtr(keys.ToInt64() + 4L * i);
-						if (game.ReadValue<uint>(keyAddress) != 0x58372DC9u) 
-							continue;
-
-						var offsets = game.ReadPointer(world + 0x18458 + 0x20 * group);
-						var offsetAddress = new IntPtr(offsets.ToInt64() + 4L * i);
-						uint columnOffset;
-						if (!game.ReadValue<uint>(offsetAddress, out columnOffset)) 
-							break;
-
-						var groupData = game.ReadPointer(world + 0x50 + 8 * group);
-						var idAddress = new IntPtr(groupData.ToInt64() + columnOffset + 8L * row);
-						ulong value;
-
-						if (game.ReadValue<ulong>(idAddress, out value))
-							globalID = value;
-
-						break;
-					}
-				}
+		ulong timelineGlobalID = game.ReadValue<ulong>((IntPtr)vars.timelineCave);
+		if (timelineGlobalID != 0) {
+			globalID = timelineGlobalID;
+			if (timelineGlobalID != (ulong)vars.printedCutsceneID) {
+				print("cutscene: 0x" + timelineGlobalID.ToString("X") + " is playing");
+				vars.printedCutsceneID = timelineGlobalID;
 			}
-		}
-
-		if (globalID.HasValue) {
-			print("cutscene: 0x" + globalID.Value.ToString("X") + " is playing");
-			vars.printedCutsceneID = globalID.Value;
 		}
 	} else if (vars.inCutscene.Old) {
 		if (vars.printedCutsceneID != 0)
@@ -307,9 +269,8 @@ exit
 	vars.cutsceneCave = IntPtr.Zero;
 	vars.inCutscene = null;
 	vars.timelineCave = IntPtr.Zero;
-	vars.timelineEdx = 0u;
-	vars.timelineRsi = IntPtr.Zero;
 	vars.globalID = null;
+	vars.printedCutsceneID = 0UL;
 	timer.IsGameTimePaused = true;
 }
 
@@ -336,8 +297,6 @@ shutdown
 		vars.inCutscene = null;
 		game.FreeMemory((IntPtr)vars.timelineCave);
 		vars.timelineCave = IntPtr.Zero;
-		vars.timelineEdx = 0u;
-		vars.timelineRsi = IntPtr.Zero;
 		vars.globalID = null;
 		vars.cutsceneIDPrinted = false;
 	} finally {
