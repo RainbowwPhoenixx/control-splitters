@@ -182,7 +182,8 @@ startup
 	vars.cutsceneCave = IntPtr.Zero;
 	vars.timelineCave = IntPtr.Zero;
 	vars.globalID = null;
-	vars.printedCutsceneID = 0UL;
+	vars.currentCutsceneID = 0UL;
+	vars.splitCutsceneID = 0UL; //ID of the last cutscene we split on
 }
 
 update
@@ -195,16 +196,20 @@ update
 		ulong timelineGlobalID = game.ReadValue<ulong>((IntPtr)vars.timelineCave);
 		if (timelineGlobalID != 0) {
 			globalID = timelineGlobalID;
-			if (timelineGlobalID != (ulong)vars.printedCutsceneID) {
+			if (timelineGlobalID != (ulong)vars.currentCutsceneID) {
 				print("cutscene: 0x" + timelineGlobalID.ToString("X") + " is playing");
-				vars.printedCutsceneID = timelineGlobalID;
+				vars.currentCutsceneID = timelineGlobalID;
 			}
 		}
 	} else if (vars.inCutscene.Old) {
-		if (vars.printedCutsceneID != 0)
-			print("cutscene: 0x" + vars.printedCutsceneID.ToString("X") + " finished playing");
+		if (vars.currentCutsceneID != 0)
+			print("cutscene: 0x" + vars.currentCutsceneID.ToString("X") + " finished playing");
 		else
 			print("cutscene finished playing (??)");
+	}
+	else //if (!vars.inCutscene.Current && !vars.inCutscene.Old)
+	{
+		vars.currentCutsceneID = 0UL;
 	}
 	vars.globalID = globalID; //only update this if globalID isn't null?
 
@@ -230,19 +235,54 @@ update
 	}
 }
 
+reset
+{
+	return (!vars.inCutscene.Current && vars.inCutscene.Old
+		&& vars.currentCutsceneID == 0x2918F3506149009C);
+}
+
 start
 {
-	return (!vars.inCutscene.Current && vars.inCutscene.Old && vars.printedCutsceneID == 0x2918F3506149009C);
+	return (!vars.inCutscene.Current && vars.inCutscene.Old
+		&& vars.currentCutsceneID == 0x2918F3506149009C);
 }
 
 split
 {
-	if (current.state != old.state) {
-		if (current.state == 19) {
-			return (old.state != 0 && old.state != 1); //split on credits to end for now
+	if (vars.inCutscene.Current && !vars.inCutscene.Old) { //cutscene just started
+		switch ((UInt64)vars.currentCutsceneID)
+		{
+			case 0x302E51AFE59E009C: //artist start
+			case 0x1CBD0CCCD9C1809C: //deserter start
+			case 0xD29E8CC61DF809C: //transition to fight hedron parallel?
+			case 0x3F4F10D5D0B809C: //hedron parallel kill
+			case 0x207287ECFA99409C: //hedron proxy kill
+			case 0x1C92456CA22F409C: //hedron factor kill (MAYBE REMOVE)
+			case 0x3FF095FFB912409C: //transition to hedron proxy/factor fight
+			case 0x269EC6A29372409C: //hedron boss start
+			case 0xAFC3CB78259809C: //hedron phase 1/2/3 finish
+			case 0x2226B526C333009C: //final cutscene
+				return (bool)(vars.currentCutsceneID != vars.splitCutsceneID);
 		}
 	}
+	
+	if (!vars.inCutscene.Current && vars.inCutscene.Old) { //cutscene just ended or was skipped
+		switch ((UInt64)vars.currentCutsceneID)
+		{
+			case 0x20AE85F8BB81409C: //orientation fault end
+			case 0x851FC7E65E9009C: //cfd switch cutscene
+			//case 0x2D03362DBA56809C: //dancer phase 2 start - this pops really late, should just switch to position splitting
+				return (bool)(vars.currentCutsceneID != vars.splitCutsceneID);
+		}
+	}
+	
 	return vars.questCompleted;
+}
+
+onSplit
+{
+	vars.lastSplitCutsceneID = vars.currentCutsceneID;
+	vars.currentCutsceneID = 0UL;
 }
 
 isLoading
@@ -270,7 +310,7 @@ exit
 	vars.inCutscene = null;
 	vars.timelineCave = IntPtr.Zero;
 	vars.globalID = null;
-	vars.printedCutsceneID = 0UL;
+	vars.currentCutsceneID = 0UL;
 	timer.IsGameTimePaused = true;
 }
 
