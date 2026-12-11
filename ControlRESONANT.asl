@@ -334,7 +334,7 @@ isLoading
 		case 2: //loading from main menu
 		case 10: //title splash
 		case 11: //loading to menu
-		//case 15: //main menu after credits
+		case 16: //fast travel within same area/masked loads
 		case 18: //fast travel
 		case 19: //credits
 			return true;
@@ -399,7 +399,8 @@ shutdown
 		5: in-game menu
 		10: photo-sensitivity warning/autosave message/title splash screen
 		11: loading to menu
-		15: main menu after credits?
+		15: masked load complete
+		16: fast travel within same area/masked load
 		18: fast travel
 		19: credits
 */
