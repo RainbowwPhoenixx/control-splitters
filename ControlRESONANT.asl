@@ -3,6 +3,11 @@
 	ptrToMenuState -> state -> state+0x30
 	create sig to get it for different game binaries
 */
+state("CONTROLResonant", "1.5.0") //2026-12-10 update, exe version 0.568.690.9, exe size 106704896
+{
+	int state : 0x5CB4CE0;
+}
+
 state("CONTROLResonant", "1.4.2") //2026-10-8 hotfix, exe version 0.564.629.5, exe size 103813120
 {
 	int state : 0x5A0CC90;
@@ -39,6 +44,7 @@ init
 		case "0.564.208.5":	version = "1.4.0";	break;
 		case "0.563.737.9":	version = "1.3.3";	break;
 		case "0.563.540.8":	version = "1.3.2";	break;
+		case "0.568.690.9":	version = "1.5.0";	break;
 		default:
 			print("UNKNOWN VERSION: " + "FileVersion: " + versionInfo.FileVersion.ToString() + " - ModuleMemorySize: " + module.ModuleMemorySize.ToString());
 			break;
