@@ -29,13 +29,16 @@ init
 	var originals = (Dictionary<IntPtr, byte[]>)vars.originalHookCode;
 	var targets = (Dictionary<string, SigScanTarget>)vars.hookTargets;
 	var hookSites = new Dictionary<string, IntPtr>();
-	foreach (var target in targets) {
-		// If init is retried, an installed hook has already replaced its signature.
-		if (caves.ContainsKey(target.Key) ||
-			(target.Key == "cutsceneSite" && (IntPtr)vars.cutsceneCave != IntPtr.Zero))
-			continue;
 
-		hookSites.Add(target.Key, scanner.Scan(target.Value));
+	// find jmp offset for questRemoved since 1.5.0 changed the instruction length for the jmp to work
+	var questCallTarget = new SigScanTarget(0, "C5 F8 77 E8"); // vzeroupper; call rel32
+	foreach (var target in targets) {
+		var site = scanner.Scan(target.Value);
+		if (target.Key == "questRemoved" && site != IntPtr.Zero) {
+			var vzeroupper = new SignatureScanner(game, site - 20, 20).Scan(questCallTarget);
+			site = new SignatureScanner(game, vzeroupper - 5, 5).Scan(new SigScanTarget(0, "48 8D"));
+		}
+		hookSites.Add(target.Key, site);
 	}
 
 	var timelineSite = scanner.Scan(new SigScanTarget(0, "40 53 56 48 83 EC 78 48 8B F1 48 8B D1 48 8D 8C 24 98 00 00 00 41 B8 01 00 00 00 E8 ?? ?? ?? ?? 48 8B 94 24 98 00 00 00 41 B8 01 00 00 00 48 8B CE E8 ?? ?? ?? ?? 4C 8D 05 ?? ?? ?? ?? BA 02 00 00 00 48 8B CE 48 8B D8 E8 ?? ?? ?? ?? 8B 13"));
@@ -47,14 +50,16 @@ init
 		foreach (var quest in new[] { "questAdd", "questRemoved" }) {
 			IntPtr site;
 			if (!hookSites.TryGetValue(quest, out site)) continue;
-			var original = game.ReadBytes(site, 12); // lea rdx,[rbp+disp8]; vzeroupper; call rel32
+			var vzeroupperOffset = new SignatureScanner(game.ReadBytes(site, 16)).Scan(questCallTarget).ToInt32();
+			var callOffset = vzeroupperOffset + 3;
+			var original = game.ReadBytes(site, callOffset + 5);
 			var resumeAt = site + original.Length;
-			var callTarget = resumeAt + BitConverter.ToInt32(original, 8);
+			var callTarget = resumeAt + BitConverter.ToInt32(original, callOffset + 1);
 
 			var bytecode = new List<byte>(new byte[8]); // this event's saved RDI
 			var codeOffset = bytecode.Count;
 			bytecode.AddRange(new byte[] { 0x48, 0x89, 0x7A, 0xF8 }); // mov [rdx-8],rdi
-			bytecode.AddRange(original.Take(7)); // replay this site's LEA and VZEROUPPER
+			bytecode.AddRange(original.Take(callOffset)); // replay up to the call rel32
 			bytecode.AddRange(new byte[] { 0xFF, 0x15, 6, 0, 0, 0 }); // call [rip+6]
 			bytecode.AddRange(new byte[] { 0xFF, 0x25, 8, 0, 0, 0 }); // jmp  [rip+8]
 			bytecode.AddRange(BitConverter.GetBytes(callTarget.ToInt64()));
@@ -62,11 +67,13 @@ init
 
 			var cave = game.AllocateMemory(bytecode.Count);
 			var caveEntry = cave + codeOffset;
-			var entry = new byte[] { 0x48, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE2 }; // mov rdx,caveEntry; jmp rdx
-			BitConverter.GetBytes(caveEntry.ToInt64()).CopyTo(entry, 2);
+			var entry = new List<byte> { 0x48, 0xBA }; // mov rdx,caveEntry
+			entry.AddRange(BitConverter.GetBytes(caveEntry.ToInt64()));
+			entry.AddRange(new byte[] { 0xFF, 0xE2 }); // jmp rdx
+			entry.AddRange(Enumerable.Repeat((byte)0x90, original.Length - entry.Count));
 
 			game.WriteBytes(cave, bytecode.ToArray());
-			game.WriteBytes(site, entry);
+			game.WriteBytes(site, entry.ToArray());
 			originals.Add(site, original);
 			caves.Add(quest, cave);
 		}
@@ -153,8 +160,8 @@ init
 startup
 {
 	vars.hookTargets = new Dictionary<string, SigScanTarget> {
-		{ "questAdd", new SigScanTarget(0, "48 8D 55 ?? C5 F8 77 E8 ?? ?? ?? ?? 41 B8 79 BD D4 D0 49 8B 54 F7 10") },
-		{ "questRemoved", new SigScanTarget(0, "48 8D 55 ?? C5 F8 77 E8 ?? ?? ?? ?? 48 8B 4D ?? 48 83 C1 40 4C 8D 44 24 ?? 48 8D 55 ?? E8 ?? ?? ?? ??") },
+		{ "questAdd", new SigScanTarget(0, "48 8D 55 ?? C5 F8 77 E8 ?? ?? ?? ?? 41 B8 79 BD D4 D0 49 8B 54 ?? 10") },
+		{ "questRemoved", new SigScanTarget(0, "48 83 C1 40 4C 8D 44 24 30 48 8D 55 ?? E8 ?? ?? ?? ??") },
 		{ "cutsceneSite", new SigScanTarget(0, "C5 FB 11 44 24 ?? 48 8B 48 10 44 38 69 60 74 ?? 41 C6 46 01 01 44 38 69 61") }
 	};
 	vars.questCaves = new Dictionary<string, IntPtr>();
