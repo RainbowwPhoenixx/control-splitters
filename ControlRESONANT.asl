@@ -1,37 +1,4 @@
-/* TODO
-	(in ida)
-	ptrToMenuState -> state -> state+0x30
-	create sig to get it for different game binaries
-*/
-state("CONTROLResonant", "1.5.0") //2026-12-10 update, exe version 0.568.690.9, exe size 106704896
-{
-	int state : 0x5CB4CE0;
-}
-
-state("CONTROLResonant", "1.4.2") //2026-10-8 hotfix, exe version 0.564.629.5, exe size 103813120
-{
-	int state : 0x5A0CC90;
-}
-
-state("CONTROLResonant", "1.4.1") //2026-10-2 hotfix, exe version 0.564.478.0, exe size 104734720
-{
-	int state : 0x5AEDC90;
-}
-
-state("CONTROLResonant", "1.4.0") //2026-10-01 update, exe version 0.564.208.5, exe size 104701952
-{
-	int state : 0x5AE5C90;
-}
-
-state("CONTROLResonant", "1.3.3") //day 1 patch, exe version is 0.563.737.9, exe size 103813120
-{
-	int state : 0x5A18C30;
-}
-
-state("CONTROLResonant", "1.3.2") //exe version is 0.563.540.8, exe size 104820736
-{
-	int state : 0x5B0EC30;
-}
+state("CONTROLResonant") { }
 
 init
 {
@@ -49,10 +16,17 @@ init
 			print("UNKNOWN VERSION: " + "FileVersion: " + versionInfo.FileVersion.ToString() + " - ModuleMemorySize: " + module.ModuleMemorySize.ToString());
 			break;
 	}
+	var scanner = new SignatureScanner(game, module.BaseAddress, module.ModuleMemorySize);
+
+	// menu state, we get it from the init function from the game then deref to 0x40
+	var menuStateDisplacement = scanner.Scan(new SigScanTarget(9, "0F 8F ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 45 ?? 48 8D 55 ?? 48 8D 8F A8 00 00 00 E8 ?? ?? ?? ?? 90"));
+	if (menuStateDisplacement == IntPtr.Zero)
+		throw new InvalidOperationException("Could not find the menu state pointer.");
+	var menuStatePointer = menuStateDisplacement + sizeof(int) + game.ReadValue<int>(menuStateDisplacement);
+	vars.menuState = new MemoryWatcher<int>(new DeepPointer(menuStatePointer, 0x40));
 
 	var caves = (Dictionary<string, IntPtr>)vars.questCaves;
 	var originals = (Dictionary<IntPtr, byte[]>)vars.originalHookCode;
-	var scanner = new SignatureScanner(game, module.BaseAddress, module.ModuleMemorySize);
 	var targets = (Dictionary<string, SigScanTarget>)vars.hookTargets;
 	var hookSites = new Dictionary<string, IntPtr>();
 	foreach (var target in targets) {
@@ -194,6 +168,8 @@ startup
 
 update
 {
+	var menuState = (MemoryWatcher<int>)vars.menuState;
+	menuState.Update(game);
 	vars.inCutscene.Update(game);
 
 	ulong? globalID = null;
@@ -236,8 +212,8 @@ update
 		}
 	}
 
-	if (current.state != old.state) {
-		print("current state: " + current.state.ToString());
+	if (menuState.Current != menuState.Old) {
+		print("current state: " + menuState.Current.ToString());
 	}
 }
 
@@ -297,7 +273,7 @@ onSplit
 
 isLoading
 {
-	switch ((Int64)current.state)
+	switch ((int)vars.menuState.Current)
 	{
 		case 0: //intro splash
 		case 1: //main menu
@@ -314,6 +290,7 @@ isLoading
 
 exit
 {
+	vars.menuState = null;
 	vars.questCaves.Clear();
 	vars.originalHookCode.Clear();
 	vars.cutsceneCave = IntPtr.Zero;
