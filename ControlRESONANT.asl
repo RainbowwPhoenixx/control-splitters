@@ -79,6 +79,39 @@ init
 		}
 
 		var absoluteJump = new byte[] { 0xFF, 0x25, 0, 0, 0, 0 }; // jmp qword ptr [rip]
+		IntPtr posSite;
+		if (hookSites.TryGetValue("posHook", out posSite)) {
+			// vmovups; mov eax,[rdx+58]; test eax,eax; je rel8; mov [rsp+70],rdi
+			var posOriginal = game.ReadBytes(posSite, 18);
+			var posCode = new List<byte>(new byte[8]); // captured transform pointer at cave base
+			var posCodeOffset = posCode.Count;
+			var posBranchTarget = posSite + 13 + (sbyte)posOriginal[12];
+			var posResume = posSite + posOriginal.Length;
+			posCode.AddRange(new IEnumerable<byte>[] {
+				new byte[] {
+					0x41, 0x53,                               // push r11
+					0x4C, 0x8D, 0x1C, 0x01,                   // lea r11,[rcx+rax]
+					0x4C, 0x89, 0x1D, 0xEB, 0xFF, 0xFF, 0xFF, // mov [rip-21],r11; save at cave base
+					0x41, 0x5B                                // pop r11
+				},
+				posOriginal.Take(11),         // replay vmovups, mov and test
+				new byte[] { 0x75, 0x0E },    // jne over the branch-target jump
+				absoluteJump,
+				BitConverter.GetBytes(posBranchTarget.ToInt64()),
+				posOriginal.Skip(13).Take(5), // replay mov [rsp+70],rdi
+				absoluteJump,
+				BitConverter.GetBytes(posResume.ToInt64())
+			}.SelectMany(bytes => bytes));
+
+			var posCave = game.AllocateMemory(posCode.Count);
+			var posJump = new List<byte>(absoluteJump);
+			posJump.AddRange(BitConverter.GetBytes((posCave + posCodeOffset).ToInt64()));
+			posJump.AddRange(Enumerable.Repeat((byte)0x90, posOriginal.Length - posJump.Count));
+			game.WriteBytes(posCave, posCode.ToArray());
+			game.WriteBytes(posSite, posJump.ToArray());
+			originals.Add(posSite, posOriginal);
+			vars.playerPositionCave = posCave;
+		}
 		IntPtr cutsceneSite;
 		if (hookSites.TryGetValue("cutsceneSite", out cutsceneSite)) {
 			var originalCutsceneCode = game.ReadBytes(cutsceneSite, 14);
@@ -162,11 +195,14 @@ startup
 	vars.hookTargets = new Dictionary<string, SigScanTarget> {
 		{ "questAdd", new SigScanTarget(0, "48 8D 55 ?? C5 F8 77 E8 ?? ?? ?? ?? 41 B8 79 BD D4 D0 49 8B 54 ?? 10") },
 		{ "questRemoved", new SigScanTarget(0, "48 83 C1 40 4C 8D 44 24 30 48 8D 55 ?? E8 ?? ?? ?? ??") },
+		{ "posHook", new SigScanTarget(0, "C5 F8 10 74 01 10 8B 42 ?? 85 C0 74 ?? 48 89 7C 24 70") },
 		{ "cutsceneSite", new SigScanTarget(0, "C5 FB 11 44 24 ?? 48 8B 48 10 44 38 69 60 74 ?? 41 C6 46 01 01 44 38 69 61") }
 	};
 	vars.questCaves = new Dictionary<string, IntPtr>();
 	vars.originalHookCode = new Dictionary<IntPtr, byte[]>();
 	vars.cutsceneCave = IntPtr.Zero;
+	vars.playerPositionCave = IntPtr.Zero;
+	vars.playerPosition = null;
 	vars.timelineCave = IntPtr.Zero;
 	vars.globalID = null;
 	vars.currentCutsceneID = 0UL;
@@ -177,6 +213,17 @@ update
 {
 	var menuState = (MemoryWatcher<int>)vars.menuState;
 	menuState.Update(game);
+
+	vars.playerPosition = null;
+	var transform = game.ReadPointer((IntPtr)vars.playerPositionCave);
+	Vector3f position;
+	if (transform != IntPtr.Zero && game.ReadValue<Vector3f>(transform + 0x10, out position))
+		vars.playerPosition = position;
+
+	//if ((object)vars.playerPosition != null) {
+	//	print("X: " + vars.playerPosition.X + " Y: " + vars.playerPosition.Y + " Z: " + vars.playerPosition.Z);
+	//}
+
 	vars.inCutscene.Update(game);
 
 	ulong? globalID = null;
@@ -301,6 +348,8 @@ exit
 	vars.questCaves.Clear();
 	vars.originalHookCode.Clear();
 	vars.cutsceneCave = IntPtr.Zero;
+	vars.playerPositionCave = IntPtr.Zero;
+	vars.playerPosition = null;
 	vars.inCutscene = null;
 	vars.timelineCave = IntPtr.Zero;
 	vars.globalID = null;
@@ -328,6 +377,9 @@ shutdown
 		caves.Clear();
 		game.FreeMemory((IntPtr)vars.cutsceneCave);
 		vars.cutsceneCave = IntPtr.Zero;
+		game.FreeMemory((IntPtr)vars.playerPositionCave);
+		vars.playerPositionCave = IntPtr.Zero;
+		vars.playerPosition = null;
 		vars.inCutscene = null;
 		game.FreeMemory((IntPtr)vars.timelineCave);
 		vars.timelineCave = IntPtr.Zero;
