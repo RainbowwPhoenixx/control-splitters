@@ -6,12 +6,12 @@ init
 	var versionInfo = module.FileVersionInfo;
 	switch (versionInfo.FileVersion)
 	{
-		case "0.564.629.5":	version = "1.4.2";	break;
-		case "0.564.478.0":	version = "1.4.1";	break;
-		case "0.564.208.5":	version = "1.4.0";	break;
-		case "0.563.737.9":	version = "1.3.3";	break;
-		case "0.563.540.8":	version = "1.3.2";	break;
-		case "0.568.690.9":	version = "1.5.0";	break;
+		case "0.568.690.9":	version = "1.5.0";	break; //2026-12-10 update, exe version 0.568.690.9, exe size 106704896
+		case "0.564.629.5":	version = "1.4.2";	break; //2026-10-8 hotfix, exe version 0.564.629.5, exe size 103813120
+		case "0.564.478.0":	version = "1.4.1";	break; //2026-10-2 hotfix, exe version 0.564.478.0, exe size 104734720
+		case "0.564.208.5":	version = "1.4.0";	break; //2026-10-01 update, exe version 0.564.208.5, exe size 104701952
+		case "0.563.737.9":	version = "1.3.3";	break; //day 1 patch, exe version is 0.563.737.9, exe size 103813120
+		case "0.563.540.8":	version = "1.3.2";	break; //day 0 version (reviewer copy), exe version is 0.563.540.8, exe size 104820736
 		default:
 			print("UNKNOWN VERSION: " + "FileVersion: " + versionInfo.FileVersion.ToString() + " - ModuleMemorySize: " + module.ModuleMemorySize.ToString());
 			break;
