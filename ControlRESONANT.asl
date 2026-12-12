@@ -137,6 +137,7 @@ init
 			game.WriteBytes(posSite, posJump.ToArray());
 			originals.Add(posSite, posOriginal);
 			vars.playerPositionCave = posCave;
+			vars.playerPosition = new MemoryWatcher<Vector3f>(new DeepPointer(posCave, 0x10));
 		}
 		IntPtr cutsceneSite;
 		if (hookSites.TryGetValue("cutsceneSite", out cutsceneSite)) {
@@ -218,19 +219,29 @@ init
 
 update
 {
-
-	vars.playerPosition = null;
-	var transform = game.ReadPointer((IntPtr)vars.playerPositionCave);
-	Vector3f position;
-	if (transform != IntPtr.Zero && game.ReadValue<Vector3f>(transform + 0x10, out position))
-		vars.playerPosition = position;
 	vars.menuState.Update(game);
-
-	//if ((object)vars.playerPosition != null) {
-	//	print("X: " + vars.playerPosition.X + " Y: " + vars.playerPosition.Y + " Z: " + vars.playerPosition.Z);
-	//}
-
+	vars.playerPosition.Update(game);
 	vars.inCutscene.Update(game);
+
+	if (settings["debug_position"] && vars.playerPosition.Changed)
+	{
+		print(
+		"X: " + vars.playerPosition.Current.X + " " +
+		"Y: " + vars.playerPosition.Current.Y + " " +
+		"Z: " + vars.playerPosition.Current.Z
+		);
+	}
+
+	foreach (dynamic component in timer.Layout.Components) { //show position in text component
+		if (component.GetType().Name == "TextComponent"
+			&& component.Settings.Text1 == "Position") {
+			component.Settings.Text2 =
+				"X: " + vars.playerPosition.Current.X.ToString("0.0") + " " +
+				"Y: " + vars.playerPosition.Current.Y.ToString("0.0") + " " +
+				"Z: " + vars.playerPosition.Current.Z.ToString("0.0");
+			break;
+		}
+	}
 
 	ulong? globalID = null;
 	if (vars.inCutscene.Current)
@@ -243,7 +254,9 @@ update
 				vars.currentCutsceneID = timelineGlobalID;
 			}
 		}
-	} else if (vars.inCutscene.Old) {
+	}
+	else if (vars.inCutscene.Old)
+	{
 		if (vars.currentCutsceneID != 0)
 			print("cutscene: 0x" + vars.currentCutsceneID.ToString("X") + " finished playing");
 		else
@@ -367,7 +380,8 @@ shutdown
 {
 	var caves = (Dictionary<string, IntPtr>)vars.questCaves;
 	var originals = (Dictionary<IntPtr, byte[]>)vars.originalHookCode;
-	if (game == null || game.HasExited || originals.Count == 0) return;
+	if (game == null || game.HasExited || originals.Count == 0)
+		return;
 
 	game.Suspend();
 	try {
@@ -391,7 +405,8 @@ shutdown
 		vars.timelineCave = IntPtr.Zero;
 		vars.globalID = null;
 		vars.cutsceneIDPrinted = false;
-	} finally {
+	}
+	finally {
 		game.Resume();
 	}
 }
