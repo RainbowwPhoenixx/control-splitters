@@ -1,5 +1,31 @@
 state("CONTROLResonant") { }
 
+startup
+{
+	vars.hookTargets = new Dictionary<string, SigScanTarget> {
+		{ "questAdd", new SigScanTarget(0, "48 8D 55 ?? C5 F8 77 E8 ?? ?? ?? ?? 41 B8 79 BD D4 D0 49 8B 54 ?? 10") },
+		{ "questRemoved", new SigScanTarget(0, "48 83 C1 40 4C 8D 44 24 30 48 8D 55 ?? E8 ?? ?? ?? ??") },
+		{ "posHook", new SigScanTarget(0, "C5 F8 10 74 01 10 8B 42 ?? 85 C0 74 ?? 48 89 7C 24 70") },
+		{ "cutsceneSite", new SigScanTarget(0, "C5 FB 11 44 24 ?? 48 8B 48 10 44 38 69 60 74 ?? 41 C6 46 01 01 44 38 69 61") }
+	};
+	vars.questCaves = new Dictionary<string, IntPtr>();
+	vars.originalHookCode = new Dictionary<IntPtr, byte[]>();
+	vars.cutsceneCave = IntPtr.Zero;
+	vars.playerPositionCave = IntPtr.Zero;
+	vars.playerPosition = null;
+	vars.timelineCave = IntPtr.Zero;
+	vars.globalID = null;
+	vars.currentCutsceneID = 0UL;
+	vars.lastSplitCutsceneID = 0UL; //ID of the last cutscene we split on
+
+	settings.Add("cutscene_splits", true, "Split on cutscenes");
+	settings.Add("position_splits", true, "Position-based splits");
+	settings.Add("debug_settings", false, "Splitter debugging");
+	settings.CurrentDefaultParent = "debug_settings";
+		settings.Add("debug_position", false, "[DEBUG] Print player player position");
+	settings.CurrentDefaultParent = null;
+}
+
 init
 {
 	var module = modules.First();
@@ -190,35 +216,15 @@ init
 	}
 }
 
-startup
-{
-	vars.hookTargets = new Dictionary<string, SigScanTarget> {
-		{ "questAdd", new SigScanTarget(0, "48 8D 55 ?? C5 F8 77 E8 ?? ?? ?? ?? 41 B8 79 BD D4 D0 49 8B 54 ?? 10") },
-		{ "questRemoved", new SigScanTarget(0, "48 83 C1 40 4C 8D 44 24 30 48 8D 55 ?? E8 ?? ?? ?? ??") },
-		{ "posHook", new SigScanTarget(0, "C5 F8 10 74 01 10 8B 42 ?? 85 C0 74 ?? 48 89 7C 24 70") },
-		{ "cutsceneSite", new SigScanTarget(0, "C5 FB 11 44 24 ?? 48 8B 48 10 44 38 69 60 74 ?? 41 C6 46 01 01 44 38 69 61") }
-	};
-	vars.questCaves = new Dictionary<string, IntPtr>();
-	vars.originalHookCode = new Dictionary<IntPtr, byte[]>();
-	vars.cutsceneCave = IntPtr.Zero;
-	vars.playerPositionCave = IntPtr.Zero;
-	vars.playerPosition = null;
-	vars.timelineCave = IntPtr.Zero;
-	vars.globalID = null;
-	vars.currentCutsceneID = 0UL;
-	vars.lastSplitCutsceneID = 0UL; //ID of the last cutscene we split on
-}
-
 update
 {
-	var menuState = (MemoryWatcher<int>)vars.menuState;
-	menuState.Update(game);
 
 	vars.playerPosition = null;
 	var transform = game.ReadPointer((IntPtr)vars.playerPositionCave);
 	Vector3f position;
 	if (transform != IntPtr.Zero && game.ReadValue<Vector3f>(transform + 0x10, out position))
 		vars.playerPosition = position;
+	vars.menuState.Update(game);
 
 	//if ((object)vars.playerPosition != null) {
 	//	print("X: " + vars.playerPosition.X + " Y: " + vars.playerPosition.Y + " Z: " + vars.playerPosition.Z);
@@ -266,8 +272,8 @@ update
 		}
 	}
 
-	if (menuState.Current != menuState.Old) {
-		print("current state: " + menuState.Current.ToString());
+	if (vars.menuState.Current != vars.menuState.Old) {
+		print("current state: " + vars.menuState.Current.ToString());
 	}
 }
 
@@ -298,7 +304,7 @@ split
 			case 0x269EC6A29372409C:	//hedron boss start
 			case 0xAFC3CB78259809C:		//hedron phase 1/2/3 finish
 			case 0x2226B526C333009C:	//final cutscene
-				return (bool)(vars.currentCutsceneID != vars.lastSplitCutsceneID);
+				return (settings["cutscene_splits"] && vars.currentCutsceneID != vars.lastSplitCutsceneID);
 			case 0x21C2A85CAE30809C:	//second hedron finisher between phases
 				vars.lastSplitCutsceneID = 0UL;	//hack for splitting on all 3 phases,
 				return false;					//since we don't want to split on the same thing twice (the same cutscene triggers twice for each)
@@ -312,7 +318,7 @@ split
 			case 0x20AE85F8BB81409C:	//orientation fault end
 			case 0x851FC7E65E9009C:		//cfd switch cutscene
 			//case 0x2D03362DBA56809C:	//dancer phase 2 start - this pops really late, should just switch to position splitting
-				return (bool)(vars.currentCutsceneID != vars.lastSplitCutsceneID);
+				return (settings["cutscene_splits"] && vars.currentCutsceneID != vars.lastSplitCutsceneID);
 		}
 	}
 	
