@@ -18,12 +18,36 @@ startup
 	vars.currentCutsceneID = 0UL;
 	vars.lastSplitCutsceneID = 0UL; //ID of the last cutscene we split on
 
+	vars.splitPositions = new[] { //make sure every one of these has a setting added under position_splits
+		Tuple.Create("dancer_start", new Vector3f(-259.6f, -27.0f, 1008.4f), 1.0f),
+		Tuple.Create("sinkhole_bedrock", new Vector3f(522.0f, -190.0f, -82.0f), 12.0f), //respawn point is 12m away, respawn Y is -241.9
+		Tuple.Create("parallel_start", new Vector3f(-1046.1f, 33.5f, 2170.5f), 1.0f),
+		Tuple.Create("proxy_start", new Vector3f(-947.2f, -794.0f, -659.5f), 1.0f),
+		Tuple.Create("factor_start", new Vector3f(-357.2f, 104.2f, 1952.1f), 1.0f),
+	};
+	vars.splittedPositions = new HashSet<string>();
+
+	Func<Vector3f, Vector3f, float, bool> posInRange =
+		(a, b, range) => {
+			return
+				Math.Abs(a.X - b.X) <= range &&
+				Math.Abs(a.Y - b.Y) <= (range * 0.5f) &&
+				Math.Abs(a.Z - b.Z) <= range;
+		};
+	vars.posInRange = posInRange;
+
 	settings.Add("cutscene_splits", true, "Split on cutscenes");
 	settings.Add("position_splits", true, "Position-based splits");
-	settings.Add("debug_settings", false, "Splitter debugging");
-	settings.CurrentDefaultParent = "debug_settings";
+	/*settings.CurrentDefaultParent = "position_splits";
+		settings.Add("dancer_start", "true", "Dancer fight start");
+		settings.Add("sinkhole_bedrock", true, "Sinkhole checkpoint when hitting bedrock");
+		settings.Add("parallel_start", true, "Transition to Hedron Parallel");
+		settings.Add("factor_start", true, "Transition to Hedron Factor");
+	settings.CurrentDefaultParent = null;*/
+	//settings.Add("debug_settings", false, "Splitter debugging");
+	//settings.CurrentDefaultParent = "debug_settings";
 		settings.Add("debug_position", false, "[DEBUG] Print player player position");
-	settings.CurrentDefaultParent = null;
+	//settings.CurrentDefaultParent = null;
 }
 
 init
@@ -42,6 +66,7 @@ init
 			print("UNKNOWN VERSION: " + "FileVersion: " + versionInfo.FileVersion.ToString() + " - ModuleMemorySize: " + module.ModuleMemorySize.ToString());
 			break;
 	}
+
 	var scanner = new SignatureScanner(game, module.BaseAddress, module.ModuleMemorySize);
 
 	// menu state, we get it from the init function from the game then deref to 0x40
@@ -296,6 +321,11 @@ reset
 		&& vars.currentCutsceneID == 0x2918F3506149009C);
 }
 
+onStart
+{
+	vars.splittedPositions.Clear();
+}
+
 start
 {
 	return (!vars.inCutscene.Current && vars.inCutscene.Old
@@ -330,8 +360,28 @@ split
 		{
 			case 0x20AE85F8BB81409C:	//orientation fault end
 			case 0x851FC7E65E9009C:		//cfd switch cutscene
-			//case 0x2D03362DBA56809C:	//dancer phase 2 start - this pops really late, should just switch to position splitting
 				return (settings["cutscene_splits"] && vars.currentCutsceneID != vars.lastSplitCutsceneID);
+		}
+	}
+
+	if (settings["position_splits"] && vars.playerPosition.Changed) 
+	{
+		var curPos = vars.playerPosition.Current;
+
+		if (!float.IsNaN(curPos.X) && !float.IsNaN(curPos.Y) && !float.IsNaN(curPos.Z)) {
+			foreach(var p in (Tuple<string, Vector3f, float>[])vars.splitPositions) {
+				//if (!settings[p.Item1])
+				//	continue;
+
+				if (vars.splittedPositions.Contains(p.Item1))
+					continue;
+
+				if (vars.posInRange(curPos, p.Item2, p.Item3)) {
+					vars.splittedPositions.Add(p.Item1);
+					print("position splitting for " + p.Item1);
+					return true;
+				}
+			}
 		}
 	}
 	
